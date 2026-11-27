@@ -613,7 +613,7 @@ class TaintStringPoolModule(BaseModule):
 
         for src, snk, fid, title, desc, cvss in self.POOL_FLOWS:
             if src in pool and snk in pool:
-                self._add(Finding(
+                self._add_unverified(Finding(
                     id=fid,
                     title=title,
                     category="Static Taint Analysis (String Pool)",
@@ -636,7 +636,8 @@ class TaintStringPoolModule(BaseModule):
                     ),
                     tags=["taint-analysis", "string-pool", "fast-path",
                           src.lower(), snk.lower()],
-                    _rank=Rank.B,  # Conservative — co-presence not confirmed flow
+                    # Rank cap + UNVERIFIED label applied by _add_unverified —
+                    # co-presence is not a confirmed flow.
                 ))
         return self._findings
 

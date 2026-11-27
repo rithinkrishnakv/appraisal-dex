@@ -11,6 +11,58 @@ from appraisal.engine.base_module import BaseModule
 from appraisal.engine.loader import AnalysisContext
 from appraisal.models import Finding, CVSSVector, PoC, SkillType, Rank
 
+# ── Base64-blob context check ─────────────────────────────────────────────────
+_RUN_CHARS = frozenset(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/="
+)
+_GLUE_CHARS = frozenset(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+)
+
+
+def match_embedded_in_blob(host: str, start: int, end: int) -> bool:
+    """
+    Context check for token regex matches inside one string-pool entry.
+
+    Returns True when the match at host[start:end] is really a fragment of
+    a base64 blob rather than a standalone token:
+
+    * the match sits in the payload of a data: URI (after a ";base64,"
+      marker) — e.g. an EAAA… run inside data:image/png;base64,iVBOR…;
+    * the match is glued to base64 characters on the left, or continues
+      into '+'/'/' on the right — a standalone token has clean,
+      non-base64 boundaries;
+    * the maximal base64 run containing the match dwarfs the match
+      itself, i.e. the "token" is one slice of a much longer blob.
+    """
+    if not host or start < 0 or end > len(host) or start >= end:
+        return False
+
+    # data: URI payload — everything after ";base64," is blob data.
+    marker = host.find(";base64,")
+    if marker != -1 and start > marker and "data:" in host[:marker]:
+        return True
+
+    # Token boundaries must be clean.
+    if start > 0 and host[start - 1] in _GLUE_CHARS:
+        return True
+    if end < len(host) and host[end] in "+/":
+        return True
+
+    # Maximal base64 run containing the match.
+    run_start = start
+    while run_start > 0 and host[run_start - 1] in _RUN_CHARS:
+        run_start -= 1
+    run_end = end
+    while run_end < len(host) and host[run_end] in _RUN_CHARS:
+        run_end += 1
+    run_len = run_end - run_start
+    if run_len >= 200 and run_len > (end - start) + 64:
+        return True
+
+    return False
+
+
 # SDK fingerprint database:
 # (package_prefix, sdk_name, category, known_risks)
 SDK_FINGERPRINTS: List[Tuple[str, str, str, List[str]]] = [
@@ -327,9 +379,20 @@ class SDKFingerprintModule(BaseModule):
             (r'EAA[A-Za-z0-9]+',                   "Facebook App Access Token"),
             (r'[0-9]{15}\|[A-Za-z0-9]+',          "Facebook App ID|Secret"),
         ]
-        string_pool = " ".join(ctx.strings_pool)
         for pattern, label in SDK_KEY_PATTERNS:
-            matches = re.findall(pattern, string_pool)
+            # Scan entry by entry (not the joined pool) so every match can
+            # be context-checked: a "token" that is really a fragment of a
+            # base64 blob (e.g. inside a data:image/png;base64 string) is
+            # rejected by match_embedded_in_blob().
+            rx = re.compile(pattern)
+            matches = []
+            for entry in ctx.strings_pool:
+                if not isinstance(entry, str):
+                    entry = str(entry)
+                for m in rx.finditer(entry):
+                    if match_embedded_in_blob(entry, m.start(), m.end()):
+                        continue
+                    matches.append(m.group(0))
             if matches:
                 redacted = [m[:8] + "..." + m[-4:] for m in matches[:3]]
                 self._add(Finding(

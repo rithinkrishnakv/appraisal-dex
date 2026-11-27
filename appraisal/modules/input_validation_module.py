@@ -49,7 +49,7 @@ class InputValidationModule(BaseModule):
         for pattern, label in DESER_PATTERNS:
             if pattern in pool:
                 is_critical = any(c in label for c in ["RCE", "ObjectInputStream", "XMLDecoder", "FastJSON"])
-                self._add(Finding(
+                self._add_unverified(Finding(
                     id=f"M4-DESER-{pattern[:20].upper().replace('.','_').replace('-','_')}",
                     title=f"Unsafe Deserialization Risk: {label}",
                     category="Insufficient Input Validation (M4)",
@@ -104,7 +104,7 @@ class InputValidationModule(BaseModule):
         is_secured = any(re.search(p, pool_check) for p in SECURE_CONFIG)
 
         if not is_secured:
-            self._add(Finding(
+            self._add_unverified(Finding(
                 id="M4-XXE",
                 title="XML Parser Without XXE Protection — External Entity Injection",
                 category="Insufficient Input Validation (M4)",
@@ -168,7 +168,7 @@ class InputValidationModule(BaseModule):
         has_input = any(i in pool for i in USER_INPUT)
 
         if has_file and has_input and "canonicalPath" not in pool:
-            self._add(Finding(
+            self._add_unverified(Finding(
                 id="M4-PATH-TRAVERSAL",
                 title="Path Traversal Risk — File Operations With User Input, No Canonicalization",
                 category="Insufficient Input Validation (M4)",
@@ -224,7 +224,7 @@ class InputValidationModule(BaseModule):
         uses_params = sum(1 for p in PARAMETERIZED if p in pool)
 
         if has_raw and uses_params < 2:
-            self._add(Finding(
+            self._add_unverified(Finding(
                 id="M4-SQLI-RAW",
                 title="Raw SQL Queries Without Parameterization Detected",
                 category="Insufficient Input Validation (M4)",
@@ -257,7 +257,7 @@ class InputValidationModule(BaseModule):
         pool = " ".join(ctx.strings_pool)
         if "Runtime.getRuntime" in pool or "ProcessBuilder" in pool:
             if any(i in pool for i in ["getStringExtra", "getQueryParameter", "getIntent"]):
-                self._add(Finding(
+                self._add_unverified(Finding(
                     id="M4-CMD-INJECTION",
                     title="Command Injection Risk — Runtime.exec() with Potential User Input",
                     category="Insufficient Input Validation (M4)",
@@ -297,7 +297,7 @@ class InputValidationModule(BaseModule):
         pool = " ".join(ctx.strings_pool)
         if "loadData" in pool or "loadDataWithBaseURL" in pool:
             if "TextUtils.htmlEncode" not in pool and "Html.escapeHtml" not in pool:
-                self._add(Finding(
+                self._add_unverified(Finding(
                     id="M4-OUTPUT-ENCODING",
                     title="WebView.loadData Without Output Encoding — Stored XSS Risk",
                     category="Insufficient Input Validation (M4)",
@@ -327,7 +327,7 @@ class InputValidationModule(BaseModule):
         pool = " ".join(ctx.strings_pool)
         if ("getParcelableExtra" in pool or "getSerializableExtra" in pool) \
                 and "startActivity" in pool:
-            self._add(Finding(
+            self._add_unverified(Finding(
                 id="M4-INTENT-REDIRECT",
                 title="Intent Redirection — Nested Intent from Parcelable Extra",
                 category="Insufficient Input Validation (M4)",
@@ -362,7 +362,7 @@ class InputValidationModule(BaseModule):
         pool = " ".join(ctx.strings_pool)
         if ("ZipInputStream" in pool or "ZipEntry" in pool or "ZipFile" in pool) \
                 and "getCanonicalPath" not in pool:
-            self._add(Finding(
+            self._add_unverified(Finding(
                 id="M4-ZIP-SLIP",
                 title="Zip Slip Risk — ZIP Extraction Without Path Validation",
                 category="Insufficient Input Validation (M4)",

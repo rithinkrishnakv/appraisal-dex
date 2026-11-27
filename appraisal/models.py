@@ -184,6 +184,8 @@ class AppraisalResult:
     min_sdk: int
     target_sdk: int
     findings: List[Finding] = field(default_factory=list)
+    scan_status: str = "COMPLETE"   # "COMPLETE" | "INCOMPLETE" (a module failed)
+    failed_modules: List[str] = field(default_factory=list)
     scan_duration: float = 0.0
     timestamp: str = field(default_factory=lambda: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
     tool_version: str = "1.0.0"
@@ -224,7 +226,11 @@ class AppraisalResult:
             },
             "summary": {
                 "total_findings": len(self.findings),
-                "highest_rank": self.highest_rank.label if self.highest_rank else "CLEAN",
+                "highest_rank": self.highest_rank.label if self.highest_rank else (
+                    "CLEAN" if self.scan_status == "COMPLETE" else "INCOMPLETE"
+                ),
+                "scan_status": self.scan_status,
+                "failed_modules": self.failed_modules,
                 "by_rank": self.stats,
             },
             "findings": [f.to_dict() for f in self.findings],

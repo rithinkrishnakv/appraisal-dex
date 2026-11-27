@@ -294,6 +294,15 @@ def scan(
         print_target_info(result)
         print_summary_table(result)
         print_module_errors(orchestrator.module_errors)
+        if result.scan_status != "COMPLETE":
+            console.print(Panel(
+                "[bold red]⚠ SCAN INCOMPLETE[/bold red] — "
+                f"{len(result.failed_modules)} module(s) failed: "
+                + ", ".join(result.failed_modules)
+                + "\nResults are partial. A CLEAN verdict is NOT valid for this scan.",
+                border_style="red",
+            ))
+            console.print()
         print_results(result, show_poc=not no_poc, min_rank=min_rank)
 
     # ── File output ───────────────────────────────────────────────────────────
@@ -316,6 +325,9 @@ def scan(
         console.print()
 
     # ── Exit code ─────────────────────────────────────────────────────────────
+    # An incomplete scan is a scanner failure, not a verdict — never exit 0.
+    if result.scan_status != "COMPLETE":
+        sys.exit(3)
     highest = result.highest_rank
     if highest and highest.label in ("SSS", "SS", "S", "A"):
         sys.exit(2)

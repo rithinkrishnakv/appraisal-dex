@@ -287,6 +287,16 @@ def _render_html(result: AppraisalResult) -> str:
         f'</div>'
     ) if highest else ""
 
+    incomplete_html = ""
+    if result.scan_status != "COMPLETE":
+        incomplete_html = (
+            '<div class="highest-rank rank-S">'
+            '⚠ SCAN INCOMPLETE — module(s) failed: '
+            + ", ".join(result.failed_modules)
+            + '. Results are partial; a CLEAN verdict is NOT valid for this scan.'
+            '</div>'
+        )
+
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -582,6 +592,7 @@ def _render_html(result: AppraisalResult) -> str:
     <div class="summary">
       <h2>⊞ APPRAISAL SUMMARY</h2>
       <div class="badges">{stat_badges}</div>
+      {incomplete_html}
       {highest_html}
     </div>
 

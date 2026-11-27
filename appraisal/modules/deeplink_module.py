@@ -19,8 +19,24 @@ class DeepLinkModule(BaseModule):
     def run(self, ctx: AnalysisContext) -> List[Finding]:
         self._findings = []
         deep_links = self._collect_deep_links(ctx)
+
+        # One finding per component per issue type. A BROWSABLE main
+        # activity with dozens of intent-filters is ONE deep-link surface,
+        # not dozens of findings — schemes/hosts/paths are aggregated
+        # into the single finding's evidence.
+        groups: Dict[tuple, List[Dict]] = {}
         for dl in deep_links:
-            self._audit_deep_link(ctx, dl)
+            scheme = dl["scheme"]
+            if scheme in ("http", "https"):
+                key = ("http", dl["component"])
+            elif scheme in ("mailto", "tel", "market"):
+                continue
+            else:
+                key = ("custom", dl["component"], scheme)
+            groups.setdefault(key, []).append(dl)
+
+        for entries in groups.values():
+            self._audit_deep_link(ctx, entries)
         self._check_android_app_links(ctx, deep_links)
         return self._findings
 
@@ -55,40 +71,66 @@ class DeepLinkModule(BaseModule):
 
     # ── Audit a single deep link ──────────────────────────────────────────────
 
-    def _audit_deep_link(self, ctx: AnalysisContext, dl: Dict):
+    def _audit_deep_link(self, ctx: AnalysisContext, entries: List[Dict]):
+        """Audit one component's aggregated deep-link entries of one type."""
+        dl     = entries[0]
         scheme = dl["scheme"]
         host   = dl["host"]
         comp   = dl["component"]
         short  = comp.split(".")[-1]
 
-        is_http     = scheme in ("http", "https")
-        is_custom   = scheme not in ("http", "https", "mailto", "tel", "market")
-        is_exported = dl["exported"] is True
-        has_perm    = bool(dl["permission"])
+        is_http   = scheme in ("http", "https")
+        is_custom = scheme not in ("http", "https", "mailto", "tel", "market")
+
+        if is_http:
+            qualifying = [e for e in entries if e["exported"] is True]
+        elif is_custom:
+            qualifying = [e for e in entries
+                          if e["exported"] is True and not e["permission"]]
+        else:
+            qualifying = []
+        if not qualifying:
+            return
+
+        dl = qualifying[0]
+        scheme = dl["scheme"]
+        host   = dl["host"]
+        is_exported = True
+        has_perm    = any(e["permission"] for e in qualifying)
+        agg_urls    = sorted({
+            f"{e['scheme']}://{e['host'] or 'any'}"
+            f"{e['path'] or e['pathPrefix'] or e['pathPattern'] or ''}"
+            for e in qualifying
+        })
 
         # ── HTTP/HTTPS App Links (potential interception) ─────────────────────
-        if is_http and is_exported:
+        if is_http:
             self._add(Finding(
                 id=f"DEEPLINK-HTTP-{short[:25].replace('.','_')}",
                 title=f"HTTP/HTTPS Deep Link Handler Without Validation: {short}",
                 category="Deep Link Security",
                 description=(
-                    f"Component {comp} handles {scheme}://{host} deep links. "
+                    f"Component {comp} handles {scheme}://{host} deep links "
+                    f"({len(qualifying)} intent-filter data entries aggregated into this one finding). "
                     "If the app does not implement Digital Asset Links (Android App Links), "
                     "any app can register the same intent filter and intercept these deep links. "
                     "If validated parameters (like auth codes, tokens, or URLs) are passed "
                     "via the deep link, they can be stolen or tampered with."
                 ),
                 technical_detail=(
-                    f"Scheme: {scheme}\nHost: {host or 'Any'}\n"
-                    f"Path: {dl['path'] or dl['pathPrefix'] or dl['pathPattern'] or 'Any'}\n"
+                    f"Schemes: {sorted({e['scheme'] for e in qualifying})}\n"
+                    f"Hosts: {sorted({e['host'] or 'Any' for e in qualifying})}\n"
+                    f"Aggregated entries: {len(qualifying)}\n"
                     f"Component: {comp}\nExported: {is_exported}\n"
                     f"Permission: {dl['permission'] or 'None'}"
                 ),
                 cvss=CVSSVector(AV="N", AC="L", PR="N", UI="R", S="U", C="H", I="H", A="N"),
                 evidence=[
-                    f"<intent-filter> with scheme={scheme}, host={host or 'any'}",
-                    f"android:exported=true, no permission guard",
+                    f"Deep-link entries for {comp} ({len(qualifying)}):",
+                    *agg_urls[:8],
+                    *([f"…and {len(agg_urls) - 8} more"] if len(agg_urls) > 8 else []),
+                    "android:exported=true"
+                    + ("" if has_perm else ", no permission guard"),
                 ],
                 affected_components=[comp],
                 remediation=(
@@ -135,13 +177,14 @@ class DeepLinkModule(BaseModule):
             ))
 
         # ── Custom scheme (unverified, trivially interceptable) ───────────────
-        elif is_custom and is_exported and not has_perm:
+        elif is_custom:
             self._add(Finding(
                 id=f"DEEPLINK-CUSTOM-{scheme[:15]}-{short[:15].replace('.','_')}",
                 title=f"Custom Scheme Deep Link Interception Risk: {scheme}://",
                 category="Deep Link Security",
                 description=(
-                    f"Component {comp} handles the custom URI scheme \"{scheme}://\". "
+                    f"Component {comp} handles the custom URI scheme \"{scheme}://\" "
+                    f"({len(qualifying)} intent-filter data entries aggregated into this one finding). "
                     "Custom URI schemes cannot be verified via Digital Asset Links — "
                     "any app on the device can register the same scheme and intercept "
                     "deep links before they reach the legitimate app. "
@@ -149,11 +192,17 @@ class DeepLinkModule(BaseModule):
                 ),
                 technical_detail=(
                     f"Custom scheme: {scheme}://\n"
-                    f"Host filter: {host or 'Any'}\n"
+                    f"Host filters: {sorted({e['host'] or 'Any' for e in qualifying})}\n"
+                    f"Aggregated entries: {len(qualifying)}\n"
                     f"Component: {comp}"
                 ),
                 cvss=CVSSVector(AV="L", AC="L", PR="N", UI="R", S="U", C="H", I="H", A="N"),
-                evidence=[f"Custom scheme \"{scheme}\" in <intent-filter> on {comp}"],
+                evidence=[
+                    f"Custom scheme \"{scheme}\" in <intent-filter> on {comp} "
+                    f"({len(qualifying)} entries)",
+                    *agg_urls[:8],
+                    *([f"…and {len(agg_urls) - 8} more"] if len(agg_urls) > 8 else []),
+                ],
                 affected_components=[comp],
                 remediation=(
                     "Replace custom scheme deep links with Android App Links (https://) "

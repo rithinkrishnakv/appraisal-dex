@@ -52,7 +52,7 @@ class NetworkPrivacyModule(BaseModule):
         }
         for proto, desc in WEAK_PROTOCOLS.items():
             if proto in pool:
-                self._add(Finding(
+                self._add_unverified(Finding(
                     id=f"M5-TLS-{proto.replace('.','_').replace('_','_')}",
                     title=f"Weak TLS Protocol/Cipher Enabled: {proto}",
                     category="Insecure Communication (M5)",
@@ -85,7 +85,7 @@ class NetworkPrivacyModule(BaseModule):
         ]
         for pattern in BYPASS_PATTERNS:
             if re.search(pattern, pool):
-                self._add(Finding(
+                self._add_unverified(Finding(
                     id=f"M5-HOSTNAME-{pattern[:20].upper().replace(' ','_').replace('*','_')}",
                     title=f"Hostname Verification Disabled: {pattern[:40]}",
                     category="Insecure Communication (M5)",
@@ -120,7 +120,7 @@ class NetworkPrivacyModule(BaseModule):
         ]
         found = [p for p in TRUST_ALL if p in pool]
         if len(found) >= 2:  # Likely a custom TrustManager
-            self._add(Finding(
+            self._add_unverified(Finding(
                 id="M5-TRUST-ALL-CERTS",
                 title="Custom TrustManager — Possible Certificate Validation Bypass",
                 category="Insecure Communication (M5)",

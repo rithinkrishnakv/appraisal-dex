@@ -48,7 +48,7 @@ class AuthModule(BaseModule):
 
         if found_flags and ("getBoolean" in pool or "getBooleanExtra" in pool
                             or "getStringExtra" in pool):
-            self._add(Finding(
+            self._add_unverified(Finding(
                 id="M3-CLIENT-AUTH",
                 title="Client-Side Authorization Flags Detected — Privilege Escalation Risk",
                 category="Insecure Authentication/Authorization (M3)",

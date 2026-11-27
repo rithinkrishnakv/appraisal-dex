@@ -54,6 +54,7 @@ class CryptoModule(BaseModule):
     def run(self, ctx: AnalysisContext) -> List[Finding]:
         self._findings = []
         self._check_string_pool_secrets(ctx)
+        self._check_stripe_publishable_keys(ctx)
         self._check_algorithm_usage(ctx)
         self._check_ecb_mode(ctx)
         self._check_weak_random(ctx)
@@ -114,9 +115,9 @@ class CryptoModule(BaseModule):
              "Hardcoded Basic Auth Header",
              "Base64-encoded Basic Auth credential found",
              "basic-auth"),
-            (r'(?i)(stripe|sk_live|pk_live)[_-]?[A-Za-z0-9]{24,}',
-             "Stripe API Key",
-             "Stripe live API key found in binary",
+            (r'(sk_live|sk_test|rk_live|rk_test)_[A-Za-z0-9]{24,}',
+             "Stripe Secret API Key",
+             "Stripe secret API key (sk_/rk_) found in binary",
              "stripe"),
             (r'(?i)(slack|xox[bpaso]-[0-9]{12}-[0-9]{12}-[A-Za-z0-9]{24})',
              "Slack Token",
@@ -184,13 +185,59 @@ class CryptoModule(BaseModule):
                 tags=["hardcoded-secret", "credentials", tag],
             ))
 
+    # ── Stripe publishable keys (public by design — NOT secrets) ─────────────
+
+    def _check_stripe_publishable_keys(self, ctx: AnalysisContext):
+        """
+        pk_live_/pk_test_ are Stripe *publishable* keys. They are designed
+        to be embedded in client apps and are public by design — reporting
+        them as secret API keys is a false positive. They are surfaced as
+        an informational note only, at the lowest rank.
+        """
+        string_pool = "\n".join(ctx.strings_pool)
+        matches = re.findall(r'(?:pk_live|pk_test)_[A-Za-z0-9]{24,}', string_pool)
+        if not matches:
+            return
+
+        redacted = [self._redact(m) for m in matches[:5]]
+        self._add(Finding(
+            id="CRYPTO-PUBKEY-STRIPE",
+            title="Stripe Publishable Key Present (Public by Design — Not a Secret)",
+            category="Hardcoded Credentials",
+            description=(
+                "A Stripe publishable key (pk_live_/pk_test_) is embedded in the binary. "
+                "Publishable keys are public by design: Stripe intends them to ship in "
+                "client applications, and they can only create tokens — they cannot move "
+                "money or read account data. This is NOT a credential leak. "
+                "Only secret keys (sk_/rk_) are sensitive; none are reported here."
+            ),
+            technical_detail=(
+                f"Publishable key matches: {len(matches)}\n"
+                f"Samples (redacted): {redacted}"
+            ),
+            cvss=CVSSVector(AV="N", AC="L", PR="N", UI="N", S="U", C="N", I="N", A="N"),
+            evidence=[f"DEX string pool match (publishable, public): {r}" for r in redacted],
+            affected_components=[ctx.package_name],
+            remediation=(
+                "No action required for the publishable key itself. "
+                "Ensure no secret key (sk_live_/rk_live_) ever ships in the client, "
+                "and apply Stripe's recommended Radar/IP restrictions where applicable."
+            ),
+            references=[
+                "https://docs.stripe.com/keys#obtain-your-api-keys",
+                "https://cwe.mitre.org/data/definitions/798.html",
+            ],
+            tags=["public-key", "credentials", "stripe", "informational"],
+            _rank=Rank.F,
+        ))
+
     # ── Algorithm usage via string pool ──────────────────────────────────────
 
     def _check_algorithm_usage(self, ctx: AnalysisContext):
         string_pool = " ".join(ctx.strings_pool)
         for algo, description in WEAK_ALGORITHMS.items():
             if algo in string_pool:
-                self._add(Finding(
+                self._add_unverified(Finding(
                     id=f"CRYPTO-ALGO-{algo.upper().replace('-','_')}",
                     title=f"Weak/Broken Cryptographic Algorithm Detected: {algo}",
                     category="Weak Cryptography",

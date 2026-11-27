@@ -40,11 +40,15 @@ class ComponentExposureModule(BaseModule):
             return pkg + name
         return name
 
-    def _has_custom_permission(self, comp: ManifestComponent) -> bool:
-        if not comp.permission:
-            return False
-        # System permissions don't protect custom IPC
-        return not comp.permission.startswith("android.permission.")
+    def _has_permission_guard(self, comp: ManifestComponent) -> bool:
+        """
+        ANY declared android:permission guards the component — system
+        permissions included. BIND_JOB_SERVICE, android.permission.DUMP
+        and com.google.android.c2dm.permission.SEND are signature-level:
+        a component carrying one of them is NOT "unprotected exported",
+        and flagging it as such is factually wrong.
+        """
+        return bool(comp.permission)
 
     def _get_actions(self, comp: ManifestComponent) -> List[str]:
         actions = []
@@ -57,7 +61,7 @@ class ComponentExposureModule(BaseModule):
     def _audit_activity(self, ctx: AnalysisContext, comp: ManifestComponent):
         name = self._short(comp.name, ctx.package_name)
         actions = self._get_actions(comp)
-        has_protection = self._has_custom_permission(comp)
+        has_protection = self._has_permission_guard(comp)
 
         # Check for sensitive activity names
         sensitive_keywords = [
@@ -76,7 +80,7 @@ class ComponentExposureModule(BaseModule):
                 title=f"Unprotected Exported Activity: {name.split('.')[-1]}",
                 category="Component Exposure",
                 description=(
-                    f"Activity {name} is exported without a custom permission. "
+                    f"Activity {name} is exported without any android:permission guard. "
                     "Any app on the device can start this activity, pass arbitrary "
                     "intent extras, and potentially trigger unintended UI flows, "
                     "authentication bypasses, or data leaks."
@@ -91,7 +95,7 @@ class ComponentExposureModule(BaseModule):
                 cvss=cvss,
                 evidence=[
                     f"android:exported=\"true\" on <activity android:name=\"{name}\">",
-                    f"No custom android:permission declared",
+                    f"No android:permission declared",
                 ],
                 affected_components=[name],
                 remediation=(
@@ -124,7 +128,7 @@ class ComponentExposureModule(BaseModule):
 
     def _audit_service(self, ctx: AnalysisContext, comp: ManifestComponent):
         name = self._short(comp.name, ctx.package_name)
-        has_protection = self._has_custom_permission(comp)
+        has_protection = self._has_permission_guard(comp)
         actions = self._get_actions(comp)
 
         if not has_protection:
@@ -133,7 +137,7 @@ class ComponentExposureModule(BaseModule):
                 title=f"Unprotected Exported Service: {name.split('.')[-1]}",
                 category="Component Exposure",
                 description=(
-                    f"Service {name} is exported without a custom permission. "
+                    f"Service {name} is exported without any android:permission guard. "
                     "External apps can bind to or start this service, "
                     "potentially invoking background operations, triggering sensitive "
                     "business logic, or leaking data via the service's return values."
@@ -172,7 +176,7 @@ class ComponentExposureModule(BaseModule):
 
     def _audit_receiver(self, ctx: AnalysisContext, comp: ManifestComponent):
         name = self._short(comp.name, ctx.package_name)
-        has_protection = self._has_custom_permission(comp)
+        has_protection = self._has_permission_guard(comp)
         actions = self._get_actions(comp)
 
         # Check for dangerous actions
@@ -191,7 +195,7 @@ class ComponentExposureModule(BaseModule):
                 title=f"Unprotected Exported Broadcast Receiver: {name.split('.')[-1]}",
                 category="Component Exposure",
                 description=(
-                    f"BroadcastReceiver {name} is exported without a custom permission. "
+                    f"BroadcastReceiver {name} is exported without any android:permission guard. "
                     "Any app can send a broadcast to trigger this receiver's onReceive() handler. "
                     "This can be used to trigger state changes, inject fake system events, "
                     "or cause unintended app behavior."
@@ -373,45 +377,60 @@ class ComponentExposureModule(BaseModule):
     def _check_implicit_intent_vulnerabilities(
         self, ctx: AnalysisContext, exported: List[ManifestComponent]
     ):
-        """Find components that respond to implicit intents without restrictions."""
+        """Find components that respond to implicit intents without restrictions.
+
+        One finding per component: all of its DEFAULT-category intent
+        filters are aggregated into a single finding's evidence instead
+        of emitting one finding per filter.
+        """
         for comp in exported:
-            for ifilter in comp.intent_filters:
-                actions = ifilter.get("actions", [])
-                categories = ifilter.get("categories", [])
-                # DEFAULT category + no permission = anyone can trigger
-                if (
-                    "android.intent.category.DEFAULT" in categories
-                    and not comp.permission
-                    and comp.component_type in ("activity", "service")
-                ):
-                    name = self._short(comp.name, ctx.package_name)
-                    self._add(Finding(
-                        id=f"COMP-IMPLICIT-{ctx.package_name}_{name.split('.')[-1]}",
-                        title=f"Implicit Intent Interception Risk: {name.split('.')[-1]}",
-                        category="Intent Security",
-                        description=(
-                            f"{comp.component_type.capitalize()} {name} responds to implicit intents "
-                            f"with the DEFAULT category and no permission guard. "
-                            "A malicious app declaring the same intent filter with higher priority "
-                            "can intercept intents meant for this component, "
-                            "stealing data or hijacking UI flows."
-                        ),
-                        technical_detail=(
-                            f"Actions: {actions}\n"
-                            f"Categories: {categories}\n"
-                            "Intent resolution: implicit (no explicit component name required)"
-                        ),
-                        cvss=CVSSVector(AV="L", AC="L", PR="N", UI="R", S="U", C="H", I="H", A="N"),
-                        evidence=[
-                            f"android.intent.category.DEFAULT on {name}",
-                            f"No android:permission",
-                            f"Actions: {actions}",
-                        ],
-                        affected_components=[name],
-                        remediation=(
-                            "Use explicit intents (specify component name) for internal communication. "
-                            "Add a custom signature-level permission to protect this component. "
-                            "Set android:exported=\"false\" if external intent handling is not required."
-                        ),
-                        tags=["implicit-intent", "interception", "intent-hijacking"],
-                    ))
+            # DEFAULT category + no permission = anyone can trigger
+            if comp.permission or comp.component_type not in ("activity", "service"):
+                continue
+
+            risky_filters = [
+                f for f in comp.intent_filters
+                if "android.intent.category.DEFAULT" in f.get("categories", [])
+            ]
+            if not risky_filters:
+                continue
+
+            name = self._short(comp.name, ctx.package_name)
+            all_actions = sorted({a for f in risky_filters
+                                  for a in f.get("actions", [])})
+            all_categories = sorted({c for f in risky_filters
+                                     for c in f.get("categories", [])})
+
+            self._add(Finding(
+                id=f"COMP-IMPLICIT-{ctx.package_name}_{name.split('.')[-1]}",
+                title=f"Implicit Intent Interception Risk: {name.split('.')[-1]}",
+                category="Intent Security",
+                description=(
+                    f"{comp.component_type.capitalize()} {name} responds to implicit intents "
+                    f"with the DEFAULT category and no permission guard "
+                    f"({len(risky_filters)} intent-filter(s) aggregated). "
+                    "A malicious app declaring the same intent filter with higher priority "
+                    "can intercept intents meant for this component, "
+                    "stealing data or hijacking UI flows."
+                ),
+                technical_detail=(
+                    f"Intent-filters with DEFAULT category: {len(risky_filters)}\n"
+                    f"Actions: {all_actions}\n"
+                    f"Categories: {all_categories}\n"
+                    "Intent resolution: implicit (no explicit component name required)"
+                ),
+                cvss=CVSSVector(AV="L", AC="L", PR="N", UI="R", S="U", C="H", I="H", A="N"),
+                evidence=[
+                    f"android.intent.category.DEFAULT on {name} "
+                    f"({len(risky_filters)} intent-filter(s))",
+                    f"No android:permission",
+                    f"Actions: {all_actions}",
+                ],
+                affected_components=[name],
+                remediation=(
+                    "Use explicit intents (specify component name) for internal communication. "
+                    "Add a custom signature-level permission to protect this component. "
+                    "Set android:exported=\"false\" if external intent handling is not required."
+                ),
+                tags=["implicit-intent", "interception", "intent-hijacking"],
+            ))

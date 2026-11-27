@@ -6,6 +6,7 @@ Chains findings. Produces the final AppraisalResult.
 
 import time
 import os
+import gc
 import traceback
 import logging
 import atexit
@@ -32,6 +33,10 @@ from appraisal.modules.network_privacy_module   import NetworkPrivacyModule
 from appraisal.modules.misconfig_storage_module import MisconfigStorageModule
 
 diagnostic_logger = logging.getLogger("appraisal.diagnostics")
+
+# APKs at or above this size skip the process pool entirely and run
+# sequentially on the orchestrator's own context (see Orchestrator.run).
+LARGE_APK_THRESHOLD_MB = 50
 
 ALL_MODULES: List[Type[BaseModule]] = [
     ManifestModule, ComponentExposureModule, DeepLinkModule,
@@ -106,25 +111,118 @@ class Orchestrator:
         total_start = time.time()
         self._status("Loading APK metadata mapping...")
         
-        # Fast initialization via memory map inside context manager
+        # ── Load ────────────────────────────────────────────────────────────
         try:
-            with load_apk(apk_path) as main_ctx:
-                package_name = main_ctx.package_name
-                app_name     = main_ctx.app_name
-                version_name = main_ctx.version_name
-                version_code = main_ctx.version_code
-                min_sdk      = main_ctx.min_sdk
-                target_sdk   = main_ctx.target_sdk
+            main_ctx = load_apk(apk_path)
         except Exception as e:
             self._status(f"Fatal error loading APK: {e}")
             raise
 
-        self._status(f"Target locked: {package_name} v{version_name}")
-
+        size_mb = os.path.getsize(apk_path) / (1024 * 1024)
         all_findings: List[Finding] = []
-        
-        # Protect memory: limit the pool size to prevent mapping collisions on huge APKs
-        max_workers = min(os.cpu_count() or 1, 4)
+
+        with main_ctx:
+            package_name = main_ctx.package_name
+            app_name     = main_ctx.app_name
+            version_name = main_ctx.version_name
+            version_code = main_ctx.version_code
+            min_sdk      = main_ctx.min_sdk
+            target_sdk   = main_ctx.target_sdk
+
+            self._status(f"Target locked: {package_name} v{version_name}")
+
+            if size_mb >= LARGE_APK_THRESHOLD_MB:
+                # Very large APK: run sequentially on this already-loaded
+                # context. Exactly ONE full analysis exists in memory, no
+                # process is forked, and no worker re-parses the APK. The
+                # fork-based pool is what OOM-killed every worker on the
+                # 63MB Clubhouse APK (parent heap + per-worker re-parse),
+                # after which the scan still reported CLEAN.
+                all_findings = self._run_modules_sequentially(main_ctx)
+
+        if size_mb < LARGE_APK_THRESHOLD_MB:
+            # Pool path. The main context is closed now; drop the reference
+            # and collect reference cycles so forked workers do not inherit
+            # a second full analysis' worth of heap.
+            del main_ctx
+            gc.collect()
+            all_findings = self._run_modules_in_pool(apk_path, size_mb)
+
+            # ── Sequential fallback ─────────────────────────────────────────
+            # A module that errored or died in the pool is retried once,
+            # in-process, on a single shared context. Only a module that
+            # also fails the retry counts as failed — and a scan with
+            # failed modules is INCOMPLETE, never CLEAN.
+            if self.module_errors:
+                all_findings.extend(self._retry_failed_sequentially(apk_path))
+
+        all_findings = self._deduplicate(all_findings)
+        all_findings = self._chain_analysis(all_findings)
+        all_findings.sort(key=lambda f: f.cvss_score, reverse=True)
+
+        failed_modules = [e.module_name for e in self.module_errors]
+
+        return AppraisalResult(
+            apk_path     = apk_path,
+            package_name = package_name,
+            app_name     = app_name,
+            version_name = version_name,
+            version_code = version_code,
+            min_sdk      = min_sdk,
+            target_sdk   = target_sdk,
+            findings     = all_findings,
+            scan_status  = "INCOMPLETE" if failed_modules else "COMPLETE",
+            failed_modules = failed_modules,
+            scan_duration= time.time() - total_start,
+        )
+
+    def _run_modules_sequentially(self, ctx: AnalysisContext) -> List[Finding]:
+        """
+        Run every module in-process on the shared context.
+
+        Used for very large APKs, where the fork-based pool's per-worker
+        re-parse (on top of the parent's own parsed copy) is what gets
+        workers OOM-killed. Module failures are recorded in
+        self.module_errors, which makes the scan INCOMPLETE.
+        """
+        findings: List[Finding] = []
+        for module_cls in self.module_classes:
+            name = module_cls.SKILL_NAME
+            skill = getattr(module_cls, "SKILL_TYPE", None)
+            skill_val = skill.value if skill else "UNKNOWN"
+
+            if name.lower() in self.skip_modules:
+                self._status(f"[SKIP] [{skill_val}] {name}")
+                continue
+
+            self._status(f"Running [{skill_val}] {name} sequentially...")
+            t_start = time.time()
+            try:
+                found = module_cls().run(ctx)
+            except Exception as e:
+                self.module_timings[name] = time.time() - t_start
+                self.module_errors.append(ModuleError(name, e))
+                diagnostic_logger.error(
+                    f"[{name}] Sequential run failed: {e}", exc_info=True)
+                self._status(f"  ✗ {name} — ERROR: {e}")
+                continue
+
+            elapsed = time.time() - t_start
+            self.module_timings[name] = elapsed
+            findings.extend(found)
+            self._status(f"  ✓ {name} — {len(found)} finding(s) [{elapsed:.1f}s]")
+        return findings
+
+    def _run_modules_in_pool(self, apk_path: str, size_mb: float) -> List[Finding]:
+        """Run modules in the process pool (small/medium APKs)."""
+        all_findings: List[Finding] = []
+
+        # Protect memory: every worker runs a full androguard analysis of
+        # the APK, so scale the pool down as APK size grows.
+        if size_mb >= 25:
+            max_workers = 2
+        else:
+            max_workers = min(os.cpu_count() or 1, 4)
 
         with concurrent.futures.ProcessPoolExecutor(
             max_workers=max_workers,
@@ -166,21 +264,51 @@ class Orchestrator:
                     if self.verbose:
                         traceback.print_exc()
 
-        all_findings = self._deduplicate(all_findings)
-        all_findings = self._chain_analysis(all_findings)
-        all_findings.sort(key=lambda f: f.cvss_score, reverse=True)
+        return all_findings
 
-        return AppraisalResult(
-            apk_path     = apk_path,
-            package_name = package_name,
-            app_name     = app_name,
-            version_name = version_name,
-            version_code = version_code,
-            min_sdk      = min_sdk,
-            target_sdk   = target_sdk,
-            findings     = all_findings,
-            scan_duration= time.time() - total_start,
-        )
+    def _retry_failed_sequentially(self, apk_path: str) -> List[Finding]:
+        """
+        Re-run pool-failed modules in-process on one shared AnalysisContext.
+
+        Returns the recovered findings. self.module_errors is rewritten to
+        hold only the modules that failed the retry as well.
+        """
+        by_name = {cls.SKILL_NAME: cls for cls in self.module_classes}
+        recovered: List[Finding] = []
+        still_failed: List[ModuleError] = []
+
+        try:
+            seq_ctx = load_apk(apk_path)
+        except Exception as e:
+            self._status(f"  ✗ Sequential fallback unavailable (context load failed): {e}")
+            return []
+
+        with seq_ctx:
+            for err in self.module_errors:
+                name = err.module_name
+                module_cls = by_name.get(name)
+                if module_cls is None:
+                    still_failed.append(err)
+                    continue
+
+                self._status(f"  ↻ {name} — retrying sequentially (in-process)...")
+                t_start = time.time()
+                try:
+                    findings = module_cls().run(seq_ctx)
+                except Exception as e:
+                    diagnostic_logger.error(
+                        f"[{name}] Sequential retry also failed: {e}", exc_info=True)
+                    still_failed.append(ModuleError(name, e))
+                    self._status(f"  ✗ {name} — sequential retry FAILED: {e}")
+                    continue
+
+                elapsed = time.time() - t_start
+                self.module_timings[name] = elapsed
+                recovered.extend(findings)
+                self._status(f"  ✓ {name} — {len(findings)} finding(s) [{elapsed:.1f}s] (recovered via sequential retry)")
+
+        self.module_errors = still_failed
+        return recovered
 
     def _deduplicate(self, findings: List[Finding]) -> List[Finding]:
         seen = set()

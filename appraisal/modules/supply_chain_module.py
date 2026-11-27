@@ -65,6 +65,47 @@ class SupplyChainSentinelModule(BaseModule):
         self._check_test_code_in_release(ctx)
         return self._findings
 
+    # ── Signature scheme detection ────────────────────────────────────────────
+
+    @staticmethod
+    def _signing_schemes(ctx: AnalysisContext) -> Dict[str, bool]:
+        """
+        Determine which APK signature schemes are actually present.
+
+        Androguard parses the APK Signing Block, so its is_signed_v*()
+        answers are authoritative: v2/v3 signatures are NOT files in
+        META-INF/, and a file-list check alone reports v2/v3-signed APKs
+        as "unsigned". The META-INF heuristic is only a fallback for when
+        androguard gives no boolean answer (e.g. a mocked context).
+        """
+        schemes = {"v1": False, "v2": False, "v3": False}
+        apk = getattr(ctx, "apk", None)
+        answered = False
+        if apk is not None:
+            for scheme in ("v1", "v2", "v3"):
+                try:
+                    val = getattr(apk, f"is_signed_{scheme}")()
+                except Exception:
+                    continue
+                if isinstance(val, bool):
+                    schemes[scheme] = val
+                    answered = True
+            try:
+                val = apk.is_signed_v31()
+                if isinstance(val, bool):
+                    answered = True
+                    if val:
+                        schemes["v3"] = True
+            except Exception:
+                pass
+        if not answered:
+            schemes["v1"] = any(
+                f.startswith("META-INF/")
+                and f.endswith((".RSA", ".DSA", ".EC", ".SF"))
+                for f in ctx.file_list
+            )
+        return schemes
+
     # ── APK Signing validation ────────────────────────────────────────────────
 
     def _check_apk_signing(self, ctx: AnalysisContext):
@@ -74,7 +115,10 @@ class SupplyChainSentinelModule(BaseModule):
                      if f.endswith(".RSA") or f.endswith(".DSA") or f.endswith(".EC")]
         sf_files  = [f for f in meta_inf_files if f.endswith(".SF")]
 
-        if not sig_files and not sf_files:
+        schemes = self._signing_schemes(ctx)
+        is_signed = any(schemes.values())
+
+        if not is_signed and not sig_files and not sf_files:
             self._add(Finding(
                 id="M2-UNSIGNED",
                 title="APK Contains No Signature Files — Possibly Unsigned",
@@ -88,7 +132,8 @@ class SupplyChainSentinelModule(BaseModule):
                 ),
                 technical_detail=(
                     f"META-INF files: {meta_inf_files}\n"
-                    "No .RSA/.DSA/.EC or .SF signature file found."
+                    "No .RSA/.DSA/.EC or .SF signature file found.\n"
+                    f"Androguard signing schemes: {schemes} — no v1/v2/v3 signature present."
                 ),
                 cvss=CVSSVector(AV="N", AC="L", PR="N", UI="R", S="U", C="L", I="H", A="N"),
                 evidence=["No signature files in META-INF/"],
@@ -113,6 +158,11 @@ class SupplyChainSentinelModule(BaseModule):
                 )],
                 tags=["m2", "unsigned", "signing", "supply-chain"],
             ))
+            return
+
+        if not sig_files and not sf_files:
+            # Signed only via the APK Signing Block (v2/v3) — there are no
+            # v1 certificate files in META-INF to inspect for debug certs.
             return
 
         # Check for debug certificate
@@ -361,18 +411,21 @@ class SupplyChainSentinelModule(BaseModule):
 
     def _check_v1_only_signing(self, ctx: AnalysisContext):
         """Detect APKs using only JAR signing (v1) without v2/v3."""
-        has_v1 = any(f.endswith(".SF") for f in ctx.file_list)
-        # v2/v3 signatures are in the APK signing block — not a regular ZIP entry
-        # We detect v2/v3 absence by looking for the block magic bytes
-        has_v2_v3 = False
-        try:
-            with open(ctx.apk_path, "rb") as f:
-                content = f.read()
-                # APK Signing Block magic
-                if b"APK Sig Block 42" in content:
-                    has_v2_v3 = True
-        except Exception:
-            pass
+        schemes = self._signing_schemes(ctx)
+        has_v1 = schemes["v1"] or any(f.endswith(".SF") for f in ctx.file_list)
+        # v2/v3 signatures live in the APK signing block — not a ZIP entry.
+        # Androguard's parse (via _signing_schemes) is authoritative; the
+        # magic-bytes scan remains as a fallback.
+        has_v2_v3 = schemes["v2"] or schemes["v3"]
+        if not has_v2_v3:
+            try:
+                with open(ctx.apk_path, "rb") as f:
+                    content = f.read()
+                    # APK Signing Block magic
+                    if b"APK Sig Block 42" in content:
+                        has_v2_v3 = True
+            except Exception:
+                pass
 
         if has_v1 and not has_v2_v3 and ctx.target_sdk >= 24:
             self._add(Finding(
