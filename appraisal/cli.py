@@ -53,6 +53,7 @@ from rich import box
 from appraisal import __version__
 from appraisal.engine.orchestrator import Orchestrator, ALL_MODULES
 from appraisal.report.renderer import (
+    BLUE, MAGENTA, TEAL, VIOLET,
     print_banner, print_target_info, print_summary_table,
     print_results, save_json_report, save_html_report,
     export_pocs, print_module_errors, console,
@@ -72,14 +73,14 @@ def _make_progress_table(steps: List[dict]) -> Table:
 
     ICONS = {
         "pending": "[dim]○[/dim]",
-        "running": "[bold yellow]◈[/bold yellow]",
-        "ok":      "[bold green]✓[/bold green]",
+        "running": "[bold #FF9F5A]◈[/bold #FF9F5A]",
+        "ok":      "[bold #2BDCA0]✓[/bold #2BDCA0]",
         "skip":    "[dim]–[/dim]",
         "error":   "[bold red]✗[/bold red]",
     }
     STATE_STYLES = {
         "pending": "[dim]waiting[/dim]",
-        "running": "[bold yellow]running...[/bold yellow]",
+        "running": "[bold #FF9F5A]running...[/bold #FF9F5A]",
         "ok":      "",
         "skip":    "[dim]skipped[/dim]",
         "error":   "[bold red]error[/bold red]",
@@ -96,13 +97,13 @@ def _make_progress_table(steps: List[dict]) -> Table:
         state = STATE_STYLES.get(status, "")
 
         if status == "ok" and findings is not None:
-            count_style = "[bold red]" if findings > 0 else "[dim]"
-            count_end   = "[/bold red]" if findings > 0 else "[/dim]"
+            count_style = "[bold #D81BFF]" if findings > 0 else "[dim]"
+            count_end   = "[/bold #D81BFF]" if findings > 0 else "[/dim]"
             fin_str = f"{count_style}{findings} finding{'s' if findings != 1 else ''}  "
             fin_str += f"[dim]{elapsed:.1f}s[/dim]{count_end}" if elapsed else f"{count_end}"
             state = fin_str
 
-        label = f"[dim cyan][{skill}][/dim cyan] {name}" if skill else name
+        label = f"[dim {VIOLET}][{skill}][/dim {VIOLET}] {name}" if skill else name
         table.add_row(icon, label, state)
 
     return table
@@ -117,11 +118,9 @@ def _make_progress_table(steps: List[dict]) -> Table:
 def cli():
     """
     \b
-    ╔══════════════════════════════════════════════════════════╗
-    ║  APPRAISAL: DEX — S-Rank Android Vulnerability Scanner  ║
-    ╚══════════════════════════════════════════════════════════╝
+    APPRAISAL: DEX — S-Rank Android Vulnerability Scanner
 
-    The binary thought its secrets were safe.
+    Everything has a weakness. I can see all of them.
     """
     pass
 
@@ -201,7 +200,7 @@ def scan(
                       "status": st, "findings": None})
 
     # ── Live progress display ─────────────────────────────────────────────────
-    console.print(f"[bold red]▸[/bold red] Target: [cyan]{apk_path}[/cyan]")
+    console.print(f"[bold {TEAL}]▸[/bold {TEAL}] Target: [{BLUE}]{apk_path}[/{BLUE}]")
     console.print(f"[dim]  Size: {apk.stat().st_size/1024/1024:.1f} MB  |  "
                   f"Modules: {len(ALL_MODULES)}  |  "
                   f"Output: {out_dir}[/dim]")
@@ -244,8 +243,8 @@ def scan(
             # Ingest step is always first
             panel = Panel(
                 _make_progress_table(steps),
-                title="[bold red]APPRAISAL IN PROGRESS[/bold red]",
-                border_style="red",
+                title=f"[bold {MAGENTA}]APPRAISAL IN PROGRESS[/bold {MAGENTA}]",
+                border_style=VIOLET, box=box.ROUNDED,
                 padding=(0, 1),
             )
             live.update(panel)
@@ -348,12 +347,12 @@ def scan(
 def diff(apk_v1: str, apk_v2: str, emit_html: bool, output: Optional[str]):
     """Compare two APK versions — regression check for new vulnerabilities."""
     print_banner()
-    console.print(f"[bold red]▸[/bold red] Diffing [cyan]{apk_v1}[/cyan] vs [cyan]{apk_v2}[/cyan]\n")
+    console.print(f"[bold {TEAL}]▸[/bold {TEAL}] Diffing [{BLUE}]{apk_v1}[/{BLUE}] vs [{BLUE}]{apk_v2}[/{BLUE}]\n")
 
     orch1, orch2 = Orchestrator(), Orchestrator()
-    with console.status("[bold red]Appraising v1...[/bold red]", spinner="dots"):
+    with console.status(f"[bold {VIOLET}]Appraising v1...[/bold {VIOLET}]", spinner="dots"):
         r1 = orch1.run(apk_v1)
-    with console.status("[bold red]Appraising v2...[/bold red]", spinner="dots"):
+    with console.status(f"[bold {VIOLET}]Appraising v2...[/bold {VIOLET}]", spinner="dots"):
         r2 = orch2.run(apk_v2)
 
     ids1 = {f.id: f for f in r1.findings}
@@ -362,7 +361,7 @@ def diff(apk_v1: str, apk_v2: str, emit_html: bool, output: Optional[str]):
     new_findings   = [f for fid, f in ids2.items() if fid not in ids1]
     fixed_findings = [f for fid, f in ids1.items() if fid not in ids2]
 
-    console.print(f"\n[bold red]◈ DIFF RESULTS[/bold red]")
+    console.print(f"\n[bold {MAGENTA}]◈ DIFF RESULTS[/bold {MAGENTA}]")
     console.print(f"  [red]+{len(new_findings)} NEW vulnerabilities[/red] introduced in v2")
     console.print(f"  [green]-{len(fixed_findings)} vulnerabilities FIXED[/green] in v2")
     console.print(f"  [dim]{len(ids2) - len(new_findings)} findings unchanged[/dim]\n")
@@ -402,10 +401,10 @@ def list_modules():
     print_banner()
     table = Table(
         title="AVAILABLE SKILL MODULES",
-        box=box.DOUBLE_EDGE, border_style="red",
-        title_style="bold red", show_lines=True,
+        box=box.ROUNDED, border_style=VIOLET,
+        title_style=f"bold {MAGENTA}", show_lines=True,
     )
-    table.add_column("Type",        style="bold cyan", width=10)
+    table.add_column("Type",        style=f"bold {BLUE}", width=10)
     table.add_column("Module",      style="bold white", width=30)
     table.add_column("Description", style="dim",        width=60)
 
@@ -428,11 +427,11 @@ def info(apk_path: str):
     """Display APK metadata without running the full scan."""
     from appraisal.engine.loader import load_apk
     print_banner()
-    with console.status("[bold red]Parsing APK...[/bold red]", spinner="dots"):
+    with console.status(f"[bold {VIOLET}]Parsing APK...[/bold {VIOLET}]", spinner="dots"):
         ctx = load_apk(apk_path)
 
     table = Table(box=box.SIMPLE, show_header=False, padding=(0, 2))
-    table.add_column("Key",   style="dim cyan", width=25)
+    table.add_column("Key",   style=f"dim {BLUE}", width=25)
     table.add_column("Value", style="white")
 
     rows = [
@@ -457,13 +456,13 @@ def info(apk_path: str):
     console.print(table)
 
     if ctx.permissions:
-        console.print("\n[bold cyan]Permissions:[/bold cyan]")
+        console.print(f"\n[bold {BLUE}]Permissions:[/bold {BLUE}]")
         for p in sorted(ctx.permissions):
             console.print(f"  [dim]•[/dim] {p}")
 
     exported = [c for c in ctx.components if c.exported]
     if exported:
-        console.print("\n[bold cyan]Exported Components:[/bold cyan]")
+        console.print(f"\n[bold {BLUE}]Exported Components:[/bold {BLUE}]")
         for c in exported:
             perm = f" [dim]({c.permission})[/dim]" if c.permission else " [red](no permission)[/red]"
             console.print(f"  [dim]{c.component_type:10}[/dim] {c.name}{perm}")

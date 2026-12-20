@@ -25,17 +25,34 @@ from appraisal.models import AppraisalResult, Finding, Rank
 
 console = Console()
 
+# ── Brand palette (matches README badges / banner.png) ───────────────────────
+NAVY    = "#0B1238"
+BLUE    = "#1685FF"
+VIOLET  = "#7B2CFF"
+MAGENTA = "#D81BFF"
+TEAL    = "#2BDCA0"
+AMBER   = "#FF9F5A"
+
 # ── Rank colour map for Rich ──────────────────────────────────────────────────
 RANK_STYLES = {
     "F":   "dim white",
-    "D":   "cyan",
-    "C":   "green",
+    "D":   BLUE,
+    "C":   TEAL,
     "B":   "yellow",
-    "A":   "orange1",
-    "S":   "bold red",
-    "SS":  "bold magenta",
-    "SSS": "bold white on red",
+    "A":   AMBER,
+    "S":   f"bold {VIOLET}",
+    "SS":  f"bold {MAGENTA}",
+    "SSS": f"bold white on {MAGENTA}",
 }
+
+_RANK_COLORS = {
+    "F": "white", "D": BLUE, "C": TEAL, "B": "yellow",
+    "A": AMBER, "S": VIOLET, "SS": MAGENTA, "SSS": MAGENTA,
+}
+
+
+def _rank_color(label: str) -> str:
+    return _RANK_COLORS.get(label, "white")
 
 RANK_ICONS = {
     "F":   "○",
@@ -53,23 +70,82 @@ RANK_ICONS = {
 #  Terminal Output
 # ─────────────────────────────────────────────────────────────────────────────
 
+def _gradient_text(text: str, stops=(BLUE, VIOLET, MAGENTA)) -> Text:
+    """Per-character colour gradient across `text`."""
+    def rgb(h):
+        return tuple(int(h[i:i + 2], 16) for i in (1, 3, 5))
+    cols = [rgb(h) for h in stops]
+    out = Text()
+    n = max(len(text) - 1, 1)
+    for i, ch in enumerate(text):
+        t = i / n * (len(cols) - 1)
+        seg = min(int(t), len(cols) - 2)
+        lt = t - seg
+        c = tuple(round(cols[seg][k] + (cols[seg + 1][k] - cols[seg][k]) * lt)
+                  for k in range(3))
+        out.append(ch, style=f"bold rgb({c[0]},{c[1]},{c[2]})")
+    return out
+
+
+def _sextant_banner() -> bool:
+    """Print the banner.png emblem as sextant cells (88 cols).
+
+    Returns False when the terminal is too narrow / colourless, so the
+    caller can fall back to the compact mark. Sextant glyphs (U+1FB00
+    block) need a font that carries them; --no-banner skips this entirely.
+    """
+    from appraisal.report.banner_data import BG, COLS, FG, GLYPHS, PALETTE
+
+    if console.no_color or not console.is_terminal or console.width < COLS + 4:
+        return False
+    pad = " " * max((console.width - COLS) // 2, 0)
+    for r, glyphs in enumerate(GLYPHS):
+        line = Text(pad)
+        for c, glyph in enumerate(glyphs):
+            fg = PALETTE[FG[r][c]]
+            bg = PALETTE[BG[r][c]]
+            line.append(glyph, style=(
+                f"rgb({fg[0]},{fg[1]},{fg[2]}) on rgb({bg[0]},{bg[1]},{bg[2]})"))
+        console.print(line)
+    return True
+
+
 def print_banner():
+    from appraisal import __version__
+
     console.print()
-    console.print(Panel.fit(
-        Text.from_markup(
-            "[bold red]APPRAISAL: DEX[/bold red]\n"
-            "[dim]Using My S-Rank Appraisal Skill to Expose Vulnerabilities in Android Binaries[/dim]\n"
-            "[dim cyan]v1.0.0 — The binary thought its secrets were safe.[/dim cyan]"
-        ),
-        border_style="red",
-        padding=(1, 4),
-    ))
+    if not _sextant_banner():
+        pad = " " * max((console.width - 54) // 2, 0)
+        lines = [
+            f"[{BLUE}]    ╭─⌜        ⌝─╮[/{BLUE}]   "
+            f"[bold white]APPRAISAL[/bold white][bold {MAGENTA}]: DEX[/bold {MAGENTA}]",
+            f"[{VIOLET}]    │    ╭───╮    │[/{VIOLET}]   "
+            f"[{TEAL}]S-Rank Appraisal · Android Binaries[/{TEAL}]",
+            f"[{MAGENTA}]    │   (  S  )   │[/{MAGENTA}]   "
+            "[dim]Everything has a weakness.[/dim]",
+            f"[{VIOLET}]    │    ╰───╯    │[/{VIOLET}]   "
+            "[dim]I can see all of them.[/dim]",
+            f"[{BLUE}]    ╰─⌞        ⌟─╯[/{BLUE}]",
+        ]
+        console.print(Text.from_markup("\n".join(pad + line for line in lines)))
+        console.print()
+        return
+
+    console.print()
+    console.print(_gradient_text("A P P R A I S A L :   D E X"), justify="center")
+    console.print(
+        f"[bold {TEAL}]S-Rank Appraisal · Android Binaries[/bold {TEAL}]",
+        justify="center")
+    console.print(
+        "[dim]Everything has a weakness. I can see all of them.[/dim]",
+        justify="center")
+    console.print(f"[dim]v{__version__}[/dim]", justify="center")
     console.print()
 
 
 def print_target_info(result: AppraisalResult):
     table = Table(box=box.SIMPLE, show_header=False, padding=(0, 2))
-    table.add_column("Key",   style="dim cyan", width=20)
+    table.add_column("Key",   style=f"dim {BLUE}", width=20)
     table.add_column("Value", style="white")
 
     table.add_row("Package",      result.package_name)
@@ -80,7 +156,7 @@ def print_target_info(result: AppraisalResult):
     table.add_row("Timestamp",    result.timestamp)
     table.add_row("Total Findings", str(len(result.findings)))
 
-    console.print(Panel(table, title="[bold red]TARGET LOCKED[/bold red]", border_style="red"))
+    console.print(Panel(table, title=f"[bold {TEAL}]TARGET LOCKED[/bold {TEAL}]", border_style=BLUE, box=box.ROUNDED))
     console.print()
 
 
@@ -90,9 +166,9 @@ def print_summary_table(result: AppraisalResult):
 
     table = Table(
         title="APPRAISAL SUMMARY",
-        box=box.DOUBLE_EDGE,
-        border_style="red",
-        title_style="bold red",
+        box=box.ROUNDED,
+        border_style=VIOLET,
+        title_style=f"bold {MAGENTA}",
         show_lines=True,
     )
 
@@ -124,7 +200,7 @@ def print_summary_table(result: AppraisalResult):
             Text.from_markup(
                 f"[{style}]{icon} HIGHEST RANK: {highest.label} — {highest.description}[/{style}]"
             ),
-            border_style=style.split()[-1] if "on" not in style else "red",
+            border_style=_rank_color(highest.label), box=box.ROUNDED,
         ))
     console.print()
 
@@ -136,21 +212,21 @@ def print_finding(finding: Finding, index: int, total: int, show_poc: bool = Tru
 
     # ── Header card ───────────────────────────────────────────────────────────
     header = Text()
-    header.append(f"\n  {icon} [{rank.label}] ", style=f"bold {style.split()[0]}")
+    header.append(f"\n  {icon} [{rank.label}] ", style=f"bold {_rank_color(rank.label)}")
     header.append(finding.title + "\n", style="bold white")
     header.append(f"  ID: {finding.id}   ", style="dim")
-    header.append(f"Category: {finding.category}   ", style="dim cyan")
-    header.append(f"CVSS: {finding.cvss_score:.1f}  ", style=f"bold {style.split()[0]}")
+    header.append(f"Category: {finding.category}   ", style=f"dim {BLUE}")
+    header.append(f"CVSS: {finding.cvss_score:.1f}  ", style=f"bold {_rank_color(rank.label)}")
     header.append(f"Vector: {finding.cvss.vector_string()}\n", style="dim")
 
     console.print(Panel(
         header,
-        border_style=style.split()[0] if " " not in style else "red",
+        border_style=_rank_color(rank.label), box=box.ROUNDED,
         padding=(0, 1),
     ))
 
     # ── Description ───────────────────────────────────────────────────────────
-    console.print(f"  [bold cyan]Description[/bold cyan]")
+    console.print(f"  [bold #1685FF]Description[/bold #1685FF]")
     for line in finding.description.split("\n"):
         if line.strip():
             console.print(f"  {line.strip()}")
@@ -158,7 +234,7 @@ def print_finding(finding: Finding, index: int, total: int, show_poc: bool = Tru
 
     # ── Technical Detail ──────────────────────────────────────────────────────
     if finding.technical_detail:
-        console.print(f"  [bold cyan]Technical Detail[/bold cyan]")
+        console.print(f"  [bold #1685FF]Technical Detail[/bold #1685FF]")
         for line in finding.technical_detail.split("\n"):
             if line.strip():
                 console.print(f"  [dim]{line.strip()}[/dim]")
@@ -166,14 +242,14 @@ def print_finding(finding: Finding, index: int, total: int, show_poc: bool = Tru
 
     # ── Evidence ──────────────────────────────────────────────────────────────
     if finding.evidence:
-        console.print(f"  [bold cyan]Evidence[/bold cyan]")
+        console.print(f"  [bold #1685FF]Evidence[/bold #1685FF]")
         for ev in finding.evidence[:5]:
-            console.print(f"  [yellow]▸[/yellow] {ev}")
+            console.print(f"  [#FF9F5A]▸[/#FF9F5A] {ev}")
         console.print()
 
     # ── Affected Components ───────────────────────────────────────────────────
     if finding.affected_components:
-        console.print(f"  [bold cyan]Affected[/bold cyan]")
+        console.print(f"  [bold #1685FF]Affected[/bold #1685FF]")
         for comp in finding.affected_components[:5]:
             console.print(f"  [dim]→[/dim] {comp}")
         console.print()
@@ -190,7 +266,7 @@ def print_finding(finding: Finding, index: int, total: int, show_poc: bool = Tru
     if show_poc and finding.pocs:
         for poc in finding.pocs:
             lang = _poc_language(poc.type)
-            console.print(f"  [bold red]PoC: {poc.title}[/bold red]")
+            console.print(f"  [bold {MAGENTA}]PoC: {poc.title}[/bold {MAGENTA}]")
             console.print(f"  [dim]{poc.description}[/dim]")
             if poc.code:
                 syntax = Syntax(
@@ -200,7 +276,7 @@ def print_finding(finding: Finding, index: int, total: int, show_poc: bool = Tru
                     line_numbers=False,
                     word_wrap=True,
                 )
-                console.print(Panel(syntax, border_style="red", padding=(0, 1)))
+                console.print(Panel(syntax, border_style=VIOLET, box=box.ROUNDED, padding=(0, 1)))
         console.print()
 
     console.print(Rule(style="dim"))
@@ -229,7 +305,7 @@ def print_results(result: AppraisalResult, show_poc: bool = True, min_rank: str 
     ]
 
     console.print()
-    console.print(Rule("[bold red]APPRAISAL RESULTS[/bold red]", style="red"))
+    console.print(Rule(f"[bold {MAGENTA}]APPRAISAL RESULTS[/bold {MAGENTA}]", style=VIOLET))
     console.print()
 
     if not filtered:
@@ -240,7 +316,7 @@ def print_results(result: AppraisalResult, show_poc: bool = True, min_rank: str 
         print_finding(finding, i, len(filtered), show_poc=show_poc)
 
     console.print()
-    console.print(Rule("[bold red]END OF APPRAISAL[/bold red]", style="red"))
+    console.print(Rule(f"[bold {MAGENTA}]END OF APPRAISAL[/bold {MAGENTA}]", style=VIOLET))
     console.print()
 
 
