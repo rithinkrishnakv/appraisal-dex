@@ -88,35 +88,73 @@ def _gradient_text(text: str, stops=(BLUE, VIOLET, MAGENTA)) -> Text:
 
 
 def _emblem_banner() -> bool:
-    """Print the banner.png emblem as terminal cells (88 cols).
+    """Print the banner.png emblem as terminal cells (88 cols), logo only.
 
-    Default is half-block rendering (only U+2580), which legacy Windows
-    PowerShell/Consolas supports. The more detailed sextant rendering
-    (U+1FB00 block) is opt-in via APPRAISAL_BANNER=sextant because many
-    terminal fonts lack those glyphs and show boxes instead.
+    Transparent parts of the artwork (around and inside the emblem) render
+    as spaces / glyph cut-outs with no background colour, so the terminal's
+    own background shows through -- no panel or glow rectangle.
+
+    Default is half-block rendering (only U+2580/U+2584), which legacy
+    Windows PowerShell/Consolas supports. The more detailed sextant
+    rendering (U+1FB00 block) is opt-in via APPRAISAL_BANNER=sextant
+    because many terminal fonts lack those glyphs and show boxes instead.
 
     Returns False when the terminal is too narrow / colourless, so the
     caller can fall back to the compact mark.
     """
     from appraisal.report import banner_data as data
 
-    if console.no_color or not console.is_terminal or console.width < data.COLS + 4:
+    if console.no_color or not console.is_terminal:
         return False
-    if os.environ.get("APPRAISAL_BANNER", "").strip().lower() == "sextant":
-        palette, fg_grid, bg_grid = (
-            data.SEXTANT_PALETTE, data.SEXTANT_FG, data.SEXTANT_BG)
+    sextant = os.environ.get("APPRAISAL_BANNER", "").strip().lower() == "sextant"
+    if sextant:
+        palette, fg_grid, bg_grid, mask_grid = (
+            data.SEXTANT_PALETTE, data.SEXTANT_FG, data.SEXTANT_BG,
+            data.SEXTANT_MASK)
         glyph_rows = data.SEXTANT_GLYPHS
     else:
-        palette, fg_grid, bg_grid = data.HALF_PALETTE, data.HALF_FG, data.HALF_BG
-        glyph_rows = ["▀" * data.COLS] * data.ROWS_N
-    pad = " " * max((console.width - data.COLS) // 2, 0)
-    for r, glyphs in enumerate(glyph_rows):
+        palette, fg_grid, bg_grid, mask_grid = (
+            data.HALF_PALETTE, data.HALF_FG, data.HALF_BG, data.HALF_MASK)
+        glyph_rows = [None] * data.ROWS_N
+    # Centre the *visible* artwork, not the full data grid: the emblem only
+    # occupies part of the 88-column grid (transparent margins are uneven),
+    # so centring the grid would leave the logo visibly left of centre and
+    # misaligned with the centred title lines below it.
+    visible = [c for row in mask_grid for c, mask in enumerate(row) if mask]
+    if not visible:
+        return False
+    first_col, last_col = min(visible), max(visible)
+    logo_width = last_col - first_col + 1
+    if console.width < logo_width + 4:
+        return False
+    pad = " " * max((console.width - logo_width) // 2, 0)
+    for r in range(data.ROWS_N):
         line = Text(pad)
-        for c, glyph in enumerate(glyphs):
+        for c in range(first_col, last_col + 1):
+            mask = mask_grid[r][c]
+            if mask == 0:
+                line.append(" ")
+                continue
             fg = palette[fg_grid[r][c]]
-            bg = palette[bg_grid[r][c]]
-            line.append(glyph, style=(
-                f"rgb({fg[0]},{fg[1]},{fg[2]}) on rgb({bg[0]},{bg[1]},{bg[2]})"))
+            fg_style = f"rgb({fg[0]},{fg[1]},{fg[2]})"
+            if sextant:
+                if mask == 0b111111:
+                    bg = palette[bg_grid[r][c]]
+                    line.append(glyph_rows[r][c], style=(
+                        f"{fg_style} on rgb({bg[0]},{bg[1]},{bg[2]})"))
+                else:
+                    # Partially transparent: glyph is the opaque cut-out,
+                    # single averaged colour, terminal bg shows through.
+                    line.append(glyph_rows[r][c], style=fg_style)
+            elif mask == 0b11:
+                bg = palette[bg_grid[r][c]]
+                line.append("▀", style=(
+                    f"{fg_style} on rgb({bg[0]},{bg[1]},{bg[2]})"))
+            elif mask == 0b10:
+                line.append("▀", style=fg_style)
+            else:
+                bg = palette[bg_grid[r][c]]
+                line.append("▄", style=f"rgb({bg[0]},{bg[1]},{bg[2]})")
         console.print(line)
     return True
 
