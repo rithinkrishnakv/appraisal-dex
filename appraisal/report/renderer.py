@@ -87,23 +87,34 @@ def _gradient_text(text: str, stops=(BLUE, VIOLET, MAGENTA)) -> Text:
     return out
 
 
-def _sextant_banner() -> bool:
-    """Print the banner.png emblem as sextant cells (88 cols).
+def _emblem_banner() -> bool:
+    """Print the banner.png emblem as terminal cells (88 cols).
+
+    Default is half-block rendering (only U+2580), which legacy Windows
+    PowerShell/Consolas supports. The more detailed sextant rendering
+    (U+1FB00 block) is opt-in via APPRAISAL_BANNER=sextant because many
+    terminal fonts lack those glyphs and show boxes instead.
 
     Returns False when the terminal is too narrow / colourless, so the
-    caller can fall back to the compact mark. Sextant glyphs (U+1FB00
-    block) need a font that carries them; --no-banner skips this entirely.
+    caller can fall back to the compact mark.
     """
-    from appraisal.report.banner_data import BG, COLS, FG, GLYPHS, PALETTE
+    from appraisal.report import banner_data as data
 
-    if console.no_color or not console.is_terminal or console.width < COLS + 4:
+    if console.no_color or not console.is_terminal or console.width < data.COLS + 4:
         return False
-    pad = " " * max((console.width - COLS) // 2, 0)
-    for r, glyphs in enumerate(GLYPHS):
+    if os.environ.get("APPRAISAL_BANNER", "").strip().lower() == "sextant":
+        palette, fg_grid, bg_grid = (
+            data.SEXTANT_PALETTE, data.SEXTANT_FG, data.SEXTANT_BG)
+        glyph_rows = data.SEXTANT_GLYPHS
+    else:
+        palette, fg_grid, bg_grid = data.HALF_PALETTE, data.HALF_FG, data.HALF_BG
+        glyph_rows = ["▀" * data.COLS] * data.ROWS_N
+    pad = " " * max((console.width - data.COLS) // 2, 0)
+    for r, glyphs in enumerate(glyph_rows):
         line = Text(pad)
         for c, glyph in enumerate(glyphs):
-            fg = PALETTE[FG[r][c]]
-            bg = PALETTE[BG[r][c]]
+            fg = palette[fg_grid[r][c]]
+            bg = palette[bg_grid[r][c]]
             line.append(glyph, style=(
                 f"rgb({fg[0]},{fg[1]},{fg[2]}) on rgb({bg[0]},{bg[1]},{bg[2]})"))
         console.print(line)
@@ -114,18 +125,18 @@ def print_banner():
     from appraisal import __version__
 
     console.print()
-    if not _sextant_banner():
+    if not _emblem_banner():
         pad = " " * max((console.width - 54) // 2, 0)
         lines = [
-            f"[{BLUE}]    ╭─⌜        ⌝─╮[/{BLUE}]   "
+            f"[{BLUE}]    ┌────────────┐[/{BLUE}]   "
             f"[bold white]APPRAISAL[/bold white][bold {MAGENTA}]: DEX[/bold {MAGENTA}]",
-            f"[{VIOLET}]    │    ╭───╮    │[/{VIOLET}]   "
+            f"[{VIOLET}]    │    ┌───┐    │[/{VIOLET}]   "
             f"[{TEAL}]S-Rank Appraisal · Android Binaries[/{TEAL}]",
             f"[{MAGENTA}]    │   (  S  )   │[/{MAGENTA}]   "
             "[dim]Everything has a weakness.[/dim]",
-            f"[{VIOLET}]    │    ╰───╯    │[/{VIOLET}]   "
+            f"[{VIOLET}]    │    └───┘    │[/{VIOLET}]   "
             "[dim]I can see all of them.[/dim]",
-            f"[{BLUE}]    ╰─⌞        ⌟─╯[/{BLUE}]",
+            f"[{BLUE}]    └────────────┘[/{BLUE}]",
         ]
         console.print(Text.from_markup("\n".join(pad + line for line in lines)))
         console.print()
