@@ -405,7 +405,7 @@ def list_modules():
         title_style=f"bold {MAGENTA}", show_lines=True,
     )
     table.add_column("Type",        style=f"bold {BLUE}", width=10)
-    table.add_column("Module",      style="bold white", width=30)
+    table.add_column("Module",      style="bold", width=30)
     table.add_column("Description", style="dim",        width=60)
 
     for mod_cls in ALL_MODULES:
@@ -432,7 +432,7 @@ def info(apk_path: str):
 
     table = Table(box=box.SIMPLE, show_header=False, padding=(0, 2))
     table.add_column("Key",   style=f"dim {BLUE}", width=25)
-    table.add_column("Value", style="white")
+    table.add_column("Value", style="default")
 
     rows = [
         ("Package Name",     ctx.package_name),

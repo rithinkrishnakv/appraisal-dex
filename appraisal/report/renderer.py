@@ -35,7 +35,7 @@ AMBER   = "#FF9F5A"
 
 # ── Rank colour map for Rich ──────────────────────────────────────────────────
 RANK_STYLES = {
-    "F":   "dim white",
+    "F":   "dim",
     "D":   BLUE,
     "C":   TEAL,
     "B":   "yellow",
@@ -46,13 +46,13 @@ RANK_STYLES = {
 }
 
 _RANK_COLORS = {
-    "F": "white", "D": BLUE, "C": TEAL, "B": "yellow",
+    "F": "default", "D": BLUE, "C": TEAL, "B": "yellow",
     "A": AMBER, "S": VIOLET, "SS": MAGENTA, "SSS": MAGENTA,
 }
 
 
 def _rank_color(label: str) -> str:
-    return _RANK_COLORS.get(label, "white")
+    return _RANK_COLORS.get(label, "default")
 
 RANK_ICONS = {
     "F":   "○",
@@ -167,7 +167,7 @@ def print_banner():
         pad = " " * max((console.width - 54) // 2, 0)
         lines = [
             f"[{BLUE}]    ┌────────────┐[/{BLUE}]   "
-            f"[bold white]APPRAISAL[/bold white][bold {MAGENTA}]: DEX[/bold {MAGENTA}]",
+            f"[bold]APPRAISAL[/bold][bold {MAGENTA}]: DEX[/bold {MAGENTA}]",
             f"[{VIOLET}]    │    ┌───┐    │[/{VIOLET}]   "
             f"[{TEAL}]S-Rank Appraisal · Android Binaries[/{TEAL}]",
             f"[{MAGENTA}]    │   (  S  )   │[/{MAGENTA}]   "
@@ -195,7 +195,7 @@ def print_banner():
 def print_target_info(result: AppraisalResult):
     table = Table(box=box.SIMPLE, show_header=False, padding=(0, 2))
     table.add_column("Key",   style=f"dim {BLUE}", width=20)
-    table.add_column("Value", style="white")
+    table.add_column("Value", style="default")
 
     table.add_row("Package",      result.package_name)
     table.add_row("App Name",     result.app_name)
@@ -229,7 +229,7 @@ def print_summary_table(result: AppraisalResult):
     rank_order = [Rank.SSS, Rank.SS, Rank.S, Rank.A, Rank.B, Rank.C, Rank.D, Rank.F]
     for rank in rank_order:
         count = stats.get(rank.label, 0)
-        style = RANK_STYLES.get(rank.label, "white")
+        style = RANK_STYLES.get(rank.label, "default")
         icon  = RANK_ICONS.get(rank.label, "?")
         bar   = "█" * min(count, 20) if count > 0 else "·"
         table.add_row(
@@ -242,7 +242,7 @@ def print_summary_table(result: AppraisalResult):
     console.print(table)
 
     if highest:
-        style = RANK_STYLES.get(highest.label, "white")
+        style = RANK_STYLES.get(highest.label, "default")
         icon  = RANK_ICONS.get(highest.label, "?")
         console.print()
         console.print(Panel.fit(
@@ -256,13 +256,13 @@ def print_summary_table(result: AppraisalResult):
 
 def print_finding(finding: Finding, index: int, total: int, show_poc: bool = True):
     rank   = finding.rank
-    style  = RANK_STYLES.get(rank.label, "white")
+    style  = RANK_STYLES.get(rank.label, "default")
     icon   = RANK_ICONS.get(rank.label, "?")
 
     # ── Header card ───────────────────────────────────────────────────────────
     header = Text()
     header.append(f"\n  {icon} [{rank.label}] ", style=f"bold {_rank_color(rank.label)}")
-    header.append(finding.title + "\n", style="bold white")
+    header.append(finding.title + "\n", style="bold")
     header.append(f"  ID: {finding.id}   ", style="dim")
     header.append(f"Category: {finding.category}   ", style=f"dim {BLUE}")
     header.append(f"CVSS: {finding.cvss_score:.1f}  ", style=f"bold {_rank_color(rank.label)}")
